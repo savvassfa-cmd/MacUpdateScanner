@@ -131,71 +131,92 @@ final class UpdateChecker {
 
 
     private func checkCanon(app: AppRecord) async -> UpdateResult? {
-        // Canon publishes stable product support pages with the current version in the page title
-        // and in the File information section. Strip markup before extracting the version.
+        // Canon product pages are mirrored across official regional support sites.
+        // Try more than one official mirror because regional endpoints can intermittently fail.
         let nameToken = app.name.lowercased().filter { $0.isLetter || $0.isNumber }
-        let entry: (issue: String, product: String, region: String)?
+        let entry: (issue: String, product: String, mirrors: [String])?
 
         switch app.bundleID {
         case "jp.co.canon.ij.scanutilitylite":
-            entry = ("0200531785", "IJ Scan Utility Lite", "asia")
+            entry = ("0200531785", "IJ Scan Utility Lite", [
+                "https://asia.canon/en/support/0200531785",
+                "https://my.canon/en/support/0200531785"
+            ])
         case "jp.co.canon.cnwidar":
-            entry = ("0200525929", "Wi-Fi Connection Assistant", "my")
+            entry = ("0200525929", "Wi-Fi Connection Assistant", [
+                "https://my.canon/en/support/0200525929",
+                "https://in.canon/en/support/0200525910",
+                "https://id.canon/id/support/0200525910"
+            ])
         default:
             switch nameToken {
             case "canonscanutilitylite":
-                entry = ("0200531785", "IJ Scan Utility Lite", "asia")
-            case "wificonnectionassistant":
-                entry = ("0200525929", "Wi-Fi Connection Assistant", "my")
+                entry = ("0200531785", "IJ Scan Utility Lite", [
+                    "https://asia.canon/en/support/0200531785",
+                    "https://my.canon/en/support/0200531785"
+                ])
+            case "wificonnectionassistant", "canonwificonnectionassistant":
+                entry = ("0200525929", "Wi-Fi Connection Assistant", [
+                    "https://my.canon/en/support/0200525929",
+                    "https://in.canon/en/support/0200525910",
+                    "https://id.canon/id/support/0200525910"
+                ])
             default:
                 entry = nil
             }
         }
 
-        guard let entry,
-              let url = URL(string: "https://\(entry.region).canon/en/support/\(entry.issue)") else {
-            return nil
-        }
+        guard let entry else { return nil }
 
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        request.setValue("MacUpdateScanner/1.0", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let html = String(data: data, encoding: .utf8) else {
-            return nil
-        }
+        for rawURL in entry.mirrors {
+            guard let url = URL(string: rawURL) else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            request.setValue("MacUpdateScanner/1.0 (macOS app update checker)", forHTTPHeaderField: "User-Agent")
+            request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
+            request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
 
-        let decoded = html
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&#46;", with: ".")
-        let plainText = decoded.replacingOccurrences(
-            of: "<[^>]+>",
-            with: " ",
-            options: .regularExpression
-        ).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-
-        let patterns = [
-            #"Wi-Fi Connection Assistant\s+Ver\.?\s*([0-9]+(?:\.[0-9]+)+)"#,
-            #"IJ Scan Utility Lite\s+Ver\.?\s*([0-9]+(?:\.[0-9]+)+)"#,
-            #"File name\s*:\s*[^ ]+?([0-9]+(?:_[0-9]+)+)[^ ]*"#,
-            #"File version\s*:\s*([0-9]+(?:\.[0-9]+)+)"#,
-            #"Ver\.?\s*([0-9]+(?:\.[0-9]+)+)"#
-        ]
-
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern,
-                                                       options: [.caseInsensitive]) else {
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let html = String(data: data, encoding: .utf8) else {
                 continue
             }
-            let range = NSRange(plainText.startIndex..<plainText.endIndex, in: plainText)
-            if let match = regex.firstMatch(in: plainText, range: range),
-               let versionRange = Range(match.range(at: 1), in: plainText) {
-                let version = String(plainText[versionRange])
-                return UpdateResult(latestVersion: version, sourceName: "Canon Support",
-                                    sourceURL: url, brewToken: nil, appStoreURL: nil)
+
+            let decoded = html
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .replacingOccurrences(of: "&#160;", with: " ")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&#46;", with: ".")
+                .replacingOccurrences(of: "&ndash;", with: "-")
+                .replacingOccurrences(of: "&mdash;", with: "-")
+                .replacingOccurrences(of: "\u{00a0}", with: " ")
+            let plainText = decoded.replacingOccurrences(
+                of: "<[^>]+>",
+                with: " ",
+                options: .regularExpression
+            ).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+
+            // Prefer a version next to the exact product heading. This avoids
+            // accidentally picking an unrelated version elsewhere on Canon's page.
+            let escapedProduct = NSRegularExpression.escapedPattern(for: entry.product)
+            let patterns = [
+                "\(escapedProduct)\\s+Ver\\.?\\s*([0-9]+(?:\\.[0-9]+)+)",
+                "File version\\s*:\\s*([0-9]+(?:\\.[0-9]+)+)"
+            ]
+
+            for pattern in patterns {
+                guard let regex = try? NSRegularExpression(pattern: pattern,
+                                                           options: [.caseInsensitive]) else {
+                    continue
+                }
+                let range = NSRange(plainText.startIndex..<plainText.endIndex, in: plainText)
+                if let match = regex.firstMatch(in: plainText, range: range),
+                   let versionRange = Range(match.range(at: 1), in: plainText) {
+                    let version = String(plainText[versionRange])
+                    return UpdateResult(latestVersion: version, sourceName: "Canon Support",
+                                        sourceURL: url, brewToken: nil, appStoreURL: nil)
+                }
             }
         }
         return nil
