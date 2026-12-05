@@ -14,6 +14,9 @@ final class UpdateChecker {
         if let result = await checkKnownGitHub(app: app) {
             return result
         }
+        if let result = await checkCanon(app: app) {
+            return result
+        }
         if let result = await checkGitLab(app: app) {
             return result
         }
@@ -126,6 +129,64 @@ final class UpdateChecker {
                             brewToken: nil, appStoreURL: nil)
     }
 
+
+    private func checkCanon(app: AppRecord) async -> UpdateResult? {
+        // Canon publishes versioned macOS installers on stable support article pages.
+        // Match only the two verified products observed in the user's installed-app list.
+        let nameToken = app.name.lowercased().filter { $0.isLetter || $0.isNumber }
+        let entry: (issue: String, product: String, region: String)?
+
+        switch app.bundleID {
+        case "jp.co.canon.ij.scanutilitylite":
+            entry = ("0200531785", "IJ Scan Utility Lite", "asia")
+        case "jp.co.canon.cnwidar":
+            entry = ("0200525929", "Wi-Fi Connection Assistant", "my")
+        default:
+            switch nameToken {
+            case "canonscanutilitylite":
+                entry = ("0200531785", "IJ Scan Utility Lite", "asia")
+            case "wificonnectionassistant":
+                entry = ("0200525929", "Wi-Fi Connection Assistant", "my")
+            default:
+                entry = nil
+            }
+        }
+
+        guard let entry,
+              let url = URL(string: "https://\(entry.region).canon/en/support/\(entry.issue)") else {
+            return nil
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("MacUpdateScanner/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        let patterns = [
+            #"File version[^0-9]{0,160}([0-9]+(?:\.[0-9]+)+)"#,
+            #"(?:IJ Scan Utility Lite|Wi-Fi Connection Assistant)[^<]{0,120}?Ver\.\s*([0-9]+(?:\.[0-9]+)+)"#
+        ]
+
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern,
+                                                       options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
+                continue
+            }
+            let range = NSRange(html.startIndex..<html.endIndex, in: html)
+            if let match = regex.firstMatch(in: html, range: range),
+               let versionRange = Range(match.range(at: 1), in: html) {
+                let version = String(html[versionRange])
+                return UpdateResult(latestVersion: version, sourceName: "Canon Support",
+                                    sourceURL: url, brewToken: nil, appStoreURL: nil)
+            }
+        }
+        return nil
+    }
 
     private func checkGitLab(app: AppRecord) async -> UpdateResult? {
         // GitLab's public Releases API is supported for explicitly mapped projects.
