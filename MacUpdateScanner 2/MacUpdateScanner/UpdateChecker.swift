@@ -8,6 +8,9 @@ final class UpdateChecker {
         if !app.bundleID.isEmpty, let result = await checkAppStore(bundleID: app.bundleID) {
             return result
         }
+        if let result = await checkSteam(app: app) {
+            return result
+        }
         if let result = await checkHomebrew(app: app) {
             return result
         }
@@ -56,6 +59,108 @@ final class UpdateChecker {
         let storeURL = (item["trackViewUrl"] as? String).flatMap(URL.init(string:))
         return UpdateResult(latestVersion: version, sourceName: "Mac App Store catalog",
                             sourceURL: storeURL, brewToken: nil, appStoreURL: storeURL)
+    }
+
+    private func checkSteam(app: AppRecord) async -> UpdateResult? {
+        // ScreenPlay on Steam uses App ID 672870. Compare Steam's public build ID
+        // with the build ID in the user's local appmanifest, not macOS's generic
+        // CFBundleShortVersionString (often just "1.0").
+        guard app.name.normalizedAppToken == "screenplay",
+              let installedBuildID = steamInstalledBuildID(appID: "672870", appPath: app.path),
+              let url = URL(string: "https://api.steamcmd.net/v1/info/672870") else {
+            return nil
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("MacUpdateScanner/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObject = json["data"] as? [String: Any],
+              let appInfo = dataObject["672870"] as? [String: Any],
+              let depots = appInfo["depots"] as? [String: Any],
+              let branches = depots["branches"] as? [String: Any],
+              let publicBranch = branches["public"] as? [String: Any],
+              let latestBuildID = publicBranch["buildid"] as? String else {
+            return nil
+        }
+
+        return UpdateResult(
+            latestVersion: latestBuildID,
+            sourceName: "Steam Public Branch",
+            sourceURL: URL(string: "https://store.steampowered.com/app/672870/"),
+            brewToken: nil,
+            appStoreURL: nil,
+            installedVersionOverride: installedBuildID
+        )
+    }
+
+    private func steamInstalledBuildID(appID: String, appPath: URL) -> String? {
+        let fileManager = FileManager.default
+        let steamRoot = fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Steam", isDirectory: true)
+
+        var libraryRoots: [URL] = [steamRoot]
+        let libraryFoldersURL = steamRoot
+            .appendingPathComponent("steamapps", isDirectory: true)
+            .appendingPathComponent("libraryfolders.vdf")
+
+        if let contents = try? String(contentsOf: libraryFoldersURL, encoding: .utf8),
+           let regex = try? NSRegularExpression(pattern: #""path"\s+"([^"]+)""#) {
+            let range = NSRange(contents.startIndex..<contents.endIndex, in: contents)
+            for match in regex.matches(in: contents, range: range) {
+                guard let pathRange = Range(match.range(at: 1), in: contents) else { continue }
+                let rawPath = String(contents[pathRange]).replacingOccurrences(of: #"\\\\"#, with: #"\"#)
+                libraryRoots.append(URL(fileURLWithPath: rawPath, isDirectory: true))
+            }
+        }
+
+        let resolvedAppPath = appPath.resolvingSymlinksInPath().standardizedFileURL.path
+        let buildRegex = try? NSRegularExpression(pattern: #"(?m)^\s*"buildid"\s+"(\d+)""#)
+        let appIDRegex = try? NSRegularExpression(pattern: #"(?m)^\s*"appid"\s+"(\d+)""#)
+        let installDirRegex = try? NSRegularExpression(pattern: #"(?m)^\s*"installdir"\s+"([^"]+)""#)
+
+        var seenRoots = Set<String>()
+        for libraryRoot in libraryRoots {
+            let normalizedRoot = libraryRoot.standardizedFileURL
+            guard seenRoots.insert(normalizedRoot.path).inserted else { continue }
+
+            let steamApps = normalizedRoot.appendingPathComponent("steamapps", isDirectory: true)
+            let manifestURL = steamApps.appendingPathComponent("appmanifest_\(appID).acf")
+            guard let manifest = try? String(contentsOf: manifestURL, encoding: .utf8) else { continue }
+
+            let manifestRange = NSRange(manifest.startIndex..<manifest.endIndex, in: manifest)
+            guard let appIDRegex,
+                  let appIDMatch = appIDRegex.firstMatch(in: manifest, range: manifestRange),
+                  let appIDRange = Range(appIDMatch.range(at: 1), in: manifest),
+                  String(manifest[appIDRange]) == appID,
+                  let installDirRegex,
+                  let installMatch = installDirRegex.firstMatch(in: manifest, range: manifestRange),
+                  let installRange = Range(installMatch.range(at: 1), in: manifest),
+                  let buildRegex,
+                  let buildMatch = buildRegex.firstMatch(in: manifest, range: manifestRange),
+                  let buildRange = Range(buildMatch.range(at: 1), in: manifest) else {
+                continue
+            }
+
+            let installDirectory = steamApps
+                .appendingPathComponent("common", isDirectory: true)
+                .appendingPathComponent(String(manifest[installRange]), isDirectory: true)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL.path
+
+            // Do not mark an unrelated copy of ScreenPlay as Steam-managed.
+            guard resolvedAppPath == installDirectory
+                    || resolvedAppPath.hasPrefix(installDirectory + "/") else {
+                continue
+            }
+
+            return String(manifest[buildRange])
+        }
+
+        return nil
     }
 
     private func checkHomebrew(app: AppRecord) async -> UpdateResult? {
