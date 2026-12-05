@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var model: ScannerModel
+    @State private var showingUpdateAll = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,6 +21,16 @@ struct ContentView: View {
         .alert(item: Binding(get: { model.alertMessage.map(AlertText.init) }, set: { _ in model.alertMessage = nil })) { item in
             Alert(title: Text("MacUpdate Scanner"), message: Text(item.message), dismissButton: .default(Text("OK")))
         }
+        .sheet(isPresented: $showingUpdateAll) {
+            UpdateAllSheet(
+                apps: model.apps.filter { $0.status == .updateAvailable },
+                onRescan: {
+                    showingUpdateAll = false
+                    model.scan()
+                }
+            )
+            .frame(width: 680, height: 650)
+        }
     }
 
     private var header: some View {
@@ -31,6 +42,17 @@ struct ContentView: View {
                 Text("Application update discovery for macOS Monterey").font(.caption).foregroundColor(.secondary)
             }
             Spacer()
+            if model.updateCount > 0 {
+                Button {
+                    showingUpdateAll = true
+                } label: {
+                    Label("Update All (\(model.updateCount))", systemImage: "arrow.down.circle.fill")
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.isScanning)
+                .help("Review and process all detected updates")
+            }
             Button(action: model.scan) {
                 Label(model.isScanning ? "Scanning…" : "Scan for Updates", systemImage: "arrow.clockwise")
                     .padding(.horizontal, 8).padding(.vertical, 4)
@@ -176,4 +198,299 @@ private struct AlertText: Identifiable {
     let id = UUID()
     let message: String
     init(_ message: String) { self.message = message }
+}
+
+
+private struct UpdateAllSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let apps: [AppRecord]
+    let onRescan: () -> Void
+
+    @State private var installedCaskTokens: Set<String> = []
+    @State private var isLoadingCaskInventory = false
+    @State private var homebrewInventoryLoaded = false
+    @State private var isRunningHomebrew = false
+    @State private var homebrewStatus: String?
+    @State private var openedManualIDs: Set<String> = []
+    @State private var manualStatus: String?
+
+    private var brewPath: String? {
+        ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private var automaticApps: [AppRecord] {
+        guard brewPath != nil else { return [] }
+        return apps.filter { app in
+            guard let token = app.brewToken else { return false }
+            return installedCaskTokens.contains(token)
+        }
+    }
+
+    private var automaticIDs: Set<String> {
+        Set(automaticApps.map(\.id))
+    }
+
+    private var manualApps: [AppRecord] {
+        apps.filter { app in
+            !automaticIDs.contains(app.id) && (app.appStoreURL != nil || app.sourceURL != nil)
+        }
+    }
+
+    private var noSourceApps: [AppRecord] {
+        let knownIDs = automaticIDs.union(manualApps.map(\.id))
+        return apps.filter { !knownIDs.contains($0.id) }
+    }
+
+    private var nextManualApp: AppRecord? {
+        manualApps.first { !openedManualIDs.contains($0.id) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Update All").font(.title2.weight(.semibold))
+                    Text("\(apps.count) update(s) found. Review how each one can be installed.")
+                        .font(.callout).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    automaticSection
+                    manualSection
+                    unavailableSection
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let homebrewStatus {
+                Text(homebrewStatus)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            HStack {
+                Button("Scan Again") { onRescan() }
+                    .buttonStyle(.bordered)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .onAppear(perform: loadHomebrewInventory)
+    }
+
+    @ViewBuilder
+    private var automaticSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Automatic updates").font(.headline)
+                Spacer()
+                if isLoadingCaskInventory {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("\(automaticApps.count)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if isLoadingCaskInventory {
+                Text("Checking which applications are actually managed by Homebrew…")
+                    .font(.caption).foregroundColor(.secondary)
+            } else if brewPath == nil {
+                Label("Homebrew is not installed. Automatic cask updates are unavailable on this Mac.", systemImage: "info.circle")
+                    .font(.caption).foregroundColor(.secondary)
+            } else if automaticApps.isEmpty {
+                Text("No pending updates are confirmed as installed Homebrew casks. Other applications are listed under manual updates.")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                ForEach(automaticApps) { app in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.name).font(.subheadline.weight(.medium))
+                            Text("\(app.installedVersion) → \(app.latestVersion ?? "Latest version")")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Text("Homebrew")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Button {
+                    runHomebrewUpdates()
+                } label: {
+                    if isRunningHomebrew {
+                        ProgressView().controlSize(.small)
+                        Text("Updating with Homebrew…")
+                    } else {
+                        Label("Update \(automaticApps.count) Homebrew app(s)", systemImage: "arrow.down.circle")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isRunningHomebrew || automaticApps.isEmpty)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var manualSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Manual updates").font(.headline)
+                Spacer()
+                Text("\(manualApps.count)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+            }
+
+            if manualApps.isEmpty {
+                Text("There are no manual update sources in this scan.")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                ForEach(manualApps) { app in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.name).font(.subheadline.weight(.medium))
+                            Text("\(app.sourceName ?? (app.appStoreURL != nil ? "Mac App Store" : "Official source")) · \(app.installedVersion) → \(app.latestVersion ?? "Latest version")")
+                                .font(.caption).foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if openedManualIDs.contains(app.id) {
+                            Label("Opened", systemImage: "checkmark")
+                                .font(.caption2).foregroundColor(.secondary)
+                        } else {
+                            Button("Open source") { openSource(for: app) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+
+                Text("Opening a source does not install or verify the update. Complete each update in its own app or installer, then scan again.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var unavailableSection: some View {
+        if !noSourceApps.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Needs attention").font(.headline)
+                ForEach(noSourceApps) { app in
+                    Text("\(app.name): no installation link is available.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+
+    private func loadHomebrewInventory() {
+        guard !homebrewInventoryLoaded else { return }
+        guard let brewPath else {
+            homebrewInventoryLoaded = true
+            return
+        }
+
+        isLoadingCaskInventory = true
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: brewPath)
+        process.arguments = ["list", "--cask", "--versions"]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let output = String(data: data, encoding: .utf8) ?? ""
+                let tokens = Set(output.split(separator: "\n").compactMap { line -> String? in
+                    guard let token = line.split(whereSeparator: { $0.isWhitespace }).first else { return nil }
+                    return String(token)
+                })
+
+                DispatchQueue.main.async {
+                    installedCaskTokens = tokens
+                    isLoadingCaskInventory = false
+                    homebrewInventoryLoaded = true
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    isLoadingCaskInventory = false
+                    homebrewInventoryLoaded = true
+                    homebrewStatus = "Could not read the Homebrew cask inventory: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func runHomebrewUpdates() {
+        guard let brewPath else {
+            homebrewStatus = "Homebrew is not installed."
+            return
+        }
+        let tokens = Array(Set(automaticApps.compactMap(\.brewToken))).sorted()
+        guard !tokens.isEmpty else { return }
+
+        isRunningHomebrew = true
+        homebrewStatus = "Homebrew is processing \(tokens.count) cask update(s)…"
+
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: brewPath)
+        process.arguments = ["upgrade", "--cask"] + tokens
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let output = String(data: data, encoding: .utf8) ?? ""
+                let shortenedOutput = String(output.suffix(1800))
+                let exitCode = process.terminationStatus
+
+                DispatchQueue.main.async {
+                    isRunningHomebrew = false
+                    if exitCode == 0 {
+                        homebrewStatus = "Homebrew finished. Run Scan Again to verify the installed versions."
+                    } else {
+                        homebrewStatus = "Homebrew exited with code \(exitCode).\n\(shortenedOutput)"
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    isRunningHomebrew = false
+                    homebrewStatus = "Could not start Homebrew: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func openSource(for app: AppRecord) {
+        guard let url = app.appStoreURL ?? app.sourceURL else { return }
+        if NSWorkspace.shared.open(url) {
+            openedManualIDs.insert(app.id)
+            manualStatus = "Opened the update source for \(app.name). Finish the update there before opening the next one."
+        } else {
+            manualStatus = "Could not open the update source for \(app.name)."
+        }
+    }
 }
