@@ -58,6 +58,7 @@ struct UpdateResult {
     let sourceURL: URL?
     let brewToken: String?
     let appStoreURL: URL?
+    let installedVersionOverride: String? = nil
 }
 
 extension String {
