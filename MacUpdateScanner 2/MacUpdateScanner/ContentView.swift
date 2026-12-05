@@ -277,6 +277,11 @@ private struct UpdateAllSheet: View {
                     .foregroundColor(.secondary)
                     .textSelection(.enabled)
             }
+            if let manualStatus {
+                Text(manualStatus)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
 
             HStack {
                 Button("Scan Again") { onRescan() }
