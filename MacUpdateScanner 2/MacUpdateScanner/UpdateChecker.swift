@@ -68,7 +68,8 @@ final class UpdateChecker {
             "com.windscribe.Windscribe": "windscribe",
             "com.colliderli.iina": "iina",
             "com.canon.EOS_Utility": "canon-eos-utility",
-            "com.playstation.RemotePlay": "sony-ps-remote-play"
+            "com.playstation.RemotePlay": "sony-ps-remote-play",
+            "com.viber.osx": "viber"
         ]
         let knownTokensByName: [String: String] = [
             "googlechrome": "google-chrome",
@@ -78,6 +79,7 @@ final class UpdateChecker {
             "iina": "iina",
             "canoneosutility": "canon-eos-utility",
             "remoteplay": "sony-ps-remote-play",
+            "rakutenviber": "viber",
             "stremio": "stremio@beta",
             "qbittorrent": "qbittorrent"
         ]
