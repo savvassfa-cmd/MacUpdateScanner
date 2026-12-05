@@ -5,6 +5,7 @@ struct AppRecord: Identifiable {
     let name: String
     let bundleID: String
     let installedVersion: String
+    var bundleVersion: String? = nil
     let path: URL
     var latestVersion: String?
     var sourceName: String?
