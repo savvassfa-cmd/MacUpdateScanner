@@ -64,15 +64,20 @@ final class ScannerModel: ObservableObject {
                     continue
                 }
                 if let result = await checker.check(snapshot) {
+                    let isViber = snapshot.bundleID == "com.viber.osx"
+                        || snapshot.name.normalizedAppToken == "rakutenviber"
+                    let comparisonInstalledVersion = isViber
+                        ? (snapshot.bundleVersion ?? snapshot.installedVersion)
+                        : snapshot.installedVersion
                     apps[index].latestVersion = result.latestVersion
                     apps[index].sourceName = result.sourceName
                     apps[index].sourceURL = result.sourceURL
                     apps[index].brewToken = result.brewToken
                     apps[index].appStoreURL = result.appStoreURL
-                    if snapshot.installedVersion == "Unknown" {
+                    if comparisonInstalledVersion == "Unknown" {
                         apps[index].status = .unverified
-                        apps[index].details = "A latest version was found, but the installed version could not be read"
-                    } else if snapshot.installedVersion.versionCompare(to: result.latestVersion) == .orderedAscending {
+                        apps[index].details = "A latest version was found, but the installed build version could not be read"
+                    } else if comparisonInstalledVersion.versionCompare(to: result.latestVersion) == .orderedAscending {
                         apps[index].status = .updateAvailable
                         apps[index].details = "Version \(result.latestVersion) found via \(result.sourceName)"
                     } else {
