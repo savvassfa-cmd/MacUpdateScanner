@@ -66,9 +66,8 @@ final class ScannerModel: ObservableObject {
                 if let result = await checker.check(snapshot) {
                     let isViber = snapshot.bundleID == "com.viber.osx"
                         || snapshot.name.normalizedAppToken == "rakutenviber"
-                    let comparisonInstalledVersion = isViber
-                        ? (snapshot.bundleVersion ?? snapshot.installedVersion)
-                        : snapshot.installedVersion
+                    let comparisonInstalledVersion = result.installedVersionOverride
+                        ?? (isViber ? (snapshot.bundleVersion ?? snapshot.installedVersion) : snapshot.installedVersion)
                     apps[index].latestVersion = result.latestVersion
                     apps[index].sourceName = result.sourceName
                     apps[index].sourceURL = result.sourceURL
