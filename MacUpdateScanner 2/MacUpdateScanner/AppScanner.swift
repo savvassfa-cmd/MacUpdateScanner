@@ -83,12 +83,14 @@ final class AppScanner {
         let version = (plist["CFBundleShortVersionString"] as? String)
             ?? (plist["CFBundleVersion"] as? String)
             ?? "Unknown"
+        let bundleVersion = plist["CFBundleVersion"] as? String
 
         return AppRecord(
             id: UUID().uuidString,
             name: name,
             bundleID: bundleID,
             installedVersion: version,
+            bundleVersion: bundleVersion,
             path: url,
             latestVersion: nil,
             sourceName: nil,
