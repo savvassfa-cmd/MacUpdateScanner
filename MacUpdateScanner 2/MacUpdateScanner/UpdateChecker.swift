@@ -131,8 +131,8 @@ final class UpdateChecker {
 
 
     private func checkCanon(app: AppRecord) async -> UpdateResult? {
-        // Canon publishes versioned macOS installers on stable support article pages.
-        // Match only the two verified products observed in the user's installed-app list.
+        // Canon publishes stable product support pages with the current version in the page title
+        // and in the File information section. Strip markup before extracting the version.
         let nameToken = app.name.lowercased().filter { $0.isLetter || $0.isNumber }
         let entry: (issue: String, product: String, region: String)?
 
@@ -167,20 +167,33 @@ final class UpdateChecker {
             return nil
         }
 
+        let decoded = html
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&#46;", with: ".")
+        let plainText = decoded.replacingOccurrences(
+            of: "<[^>]+>",
+            with: " ",
+            options: .regularExpression
+        ).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+
         let patterns = [
-            #"File version[^0-9]{0,160}([0-9]+(?:\.[0-9]+)+)"#,
-            #"(?:IJ Scan Utility Lite|Wi-Fi Connection Assistant)[^<]{0,120}?Ver\.\s*([0-9]+(?:\.[0-9]+)+)"#
+            #"Wi-Fi Connection Assistant\s+Ver\.?\s*([0-9]+(?:\.[0-9]+)+)"#,
+            #"IJ Scan Utility Lite\s+Ver\.?\s*([0-9]+(?:\.[0-9]+)+)"#,
+            #"File name\s*:\s*[^ ]+?([0-9]+(?:_[0-9]+)+)[^ ]*"#,
+            #"File version\s*:\s*([0-9]+(?:\.[0-9]+)+)"#,
+            #"Ver\.?\s*([0-9]+(?:\.[0-9]+)+)"#
         ]
 
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern,
-                                                       options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
+                                                       options: [.caseInsensitive]) else {
                 continue
             }
-            let range = NSRange(html.startIndex..<html.endIndex, in: html)
-            if let match = regex.firstMatch(in: html, range: range),
-               let versionRange = Range(match.range(at: 1), in: html) {
-                let version = String(html[versionRange])
+            let range = NSRange(plainText.startIndex..<plainText.endIndex, in: plainText)
+            if let match = regex.firstMatch(in: plainText, range: range),
+               let versionRange = Range(match.range(at: 1), in: plainText) {
+                let version = String(plainText[versionRange])
                 return UpdateResult(latestVersion: version, sourceName: "Canon Support",
                                     sourceURL: url, brewToken: nil, appStoreURL: nil)
             }
