@@ -4,18 +4,33 @@ struct ContentView: View {
     @EnvironmentObject private var model: ScannerModel
     @State private var showingUpdateAll = false
 
+    @State private var selectedTab = "Scanner"
+
     var body: some View {
         VStack(spacing: 0) {
             header
-            summary
-            toolbar
-            Divider()
-            if model.apps.isEmpty && !model.isScanning {
-                emptyState
-            } else {
-                appList
+            Picker("Section", selection: $selectedTab) {
+                Text("My Apps").tag("Scanner")
+                Text("Discover Apps").tag("Discover")
             }
-            footer
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
+
+            if selectedTab == "Scanner" {
+                summary
+                toolbar
+                Divider()
+                if model.apps.isEmpty && !model.isScanning {
+                    emptyState
+                } else {
+                    appList
+                }
+                footer
+            } else {
+                DiscoverAppsView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .background(Color(NSColor.windowBackgroundColor))
         .alert(item: Binding(get: { model.alertMessage.map(AlertText.init) }, set: { _ in model.alertMessage = nil })) { item in
